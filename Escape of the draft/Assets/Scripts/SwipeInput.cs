@@ -1,5 +1,8 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+using System.Collections.Generic;
 
 public class SwipeInput : MonoBehaviour
 {
@@ -8,6 +11,7 @@ public class SwipeInput : MonoBehaviour
 
     private Vector2 pointerStart;
     private bool pointerActive;
+    private readonly List<RaycastResult> uiHits = new List<RaycastResult>();
 
     private void Awake()
     {
@@ -29,9 +33,7 @@ public class SwipeInput : MonoBehaviour
 
             if (touch.press.wasPressedThisFrame)
             {
-                pointerStart = touch.position.ReadValue();
-                pointerActive = true;
-                game.SelectCell(pointerStart);
+                BeginSwipe(touch.position.ReadValue());
             }
 
             if (touch.press.wasReleasedThisFrame)
@@ -46,13 +48,27 @@ public class SwipeInput : MonoBehaviour
 
         if (Mouse.current.leftButton.wasPressedThisFrame)
         {
-            pointerStart = Mouse.current.position.ReadValue();
-            pointerActive = true;
-            game.SelectCell(pointerStart);
+            BeginSwipe(Mouse.current.position.ReadValue());
         }
 
         if (Mouse.current.leftButton.wasReleasedThisFrame)
             TrySendSwipe(Mouse.current.position.ReadValue());
+    }
+
+    private void BeginSwipe(Vector2 position)
+    {
+        pointerActive = false;
+        if (EventSystem.current != null)
+        {
+            var pointer = new PointerEventData(EventSystem.current) { position = position };
+            EventSystem.current.RaycastAll(pointer, uiHits);
+            foreach (RaycastResult hit in uiHits)
+                if (hit.gameObject.GetComponentInParent<Button>() != null)
+                    return;
+        }
+        pointerStart = position;
+        pointerActive = true;
+        game.SelectCell(position);
     }
 
     private void TrySendSwipe(Vector2 pointerEnd)

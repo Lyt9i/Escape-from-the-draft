@@ -20,7 +20,12 @@ public class ShiftPuzzleGame : MonoBehaviour
     [SerializeField] private int rows = 6;
     [SerializeField] private float heroStepDuration = 0.13f;
 
-    public bool CanAcceptInput => isActiveAndEnabled && board != null && !running && !completed && !paused && !changingPage;
+    private bool CanAct => isActiveAndEnabled && board != null && !running && !completed && !paused && !changingPage;
+    public bool CanAcceptInput => CanAct && !Defeated;
+    public bool CanUndo => CanAct && Moves > 0 && UndoCharges > 0;
+    public bool Defeated { get; private set; }
+    public int UndoCharges { get; private set; }
+    public int MovesLeft => Par == 0 ? 0 : Mathf.Max(0, Par + ExtraMoves - Moves);
     public int Score => score;
     public int BestScore => bestScore;
     public int CurrentSheet => sheet + 1;
@@ -33,12 +38,16 @@ public class ShiftPuzzleGame : MonoBehaviour
     private const string BestScoreKey = "draft-shift-best";
     private const string RoutesKey = "draft-shift-routes";
     private const string StarsKey = "draft-shift-stars";
+    private const string UndoKey = "draft-shift-undos";
+    private const int StartingUndos = 3;
+    private const int ExtraMoves = 3;
 
     private ShiftPuzzleBoard board;
     private Camera mainCamera;
     private ShiftHintRenderer hintRenderer;
     private SpriteRenderer heroRenderer;
     private Coroutine intro;
+    private Coroutine preparingLayouts;
     private static readonly float[] PointTiming = { .45f, .22f, .35f, .45f, .22f, .50f, .40f, .22f };
     private static readonly float[] ScarfTiming = { .45f, .18f, .25f, .30f, .30f, .25f, .20f, .45f };
 
@@ -79,25 +88,33 @@ public class ShiftPuzzleGame : MonoBehaviour
         completedRoutes = PlayerPrefs.GetInt(RoutesKey);
         sheet = completedRoutes;
         collectedStars = PlayerPrefs.GetInt(StarsKey);
+        UndoCharges = PlayerPrefs.GetInt(UndoKey, StartingUndos);
 
-        GeneratePuzzle();
+        if (NeedsLateLayouts)
+            StartCoroutine(PrepareLateSheets(false));
+        else
+            GeneratePuzzle();
     }
 
     public void UndoShift()
     {
-        if (!CanAcceptInput)
+        if (!CanUndo)
             return;
 
         board.Undo();
+        UndoCharges--;
+        Defeated = false;
+        SaveStats();
         routeRenderer.Redraw(board);
     }
 
     public void ResetPuzzle()
     {
-        if (!CanAcceptInput)
+        if (!CanAct)
             return;
 
         board.Reset();
+        Defeated = false;
         routeRenderer.Redraw(board);
     }
 
@@ -106,8 +123,29 @@ public class ShiftPuzzleGame : MonoBehaviour
         if (!completed || changingPage)
             return;
 
+        if (NeedsLateLayouts)
+        {
+            StartCoroutine(PrepareLateSheets(true));
+            return;
+        }
         if (testPageTransition != null && testPageTransition.IsConfigured)
             StartCoroutine(ChangePage());
+        else
+            GeneratePuzzle();
+    }
+
+    private bool NeedsLateLayouts => sheet >= 20 && columns == 6 && rows == 6 && !board.LateLayoutsReady;
+
+    private IEnumerator PrepareLateSheets(bool turnPage)
+    {
+        changingPage = true;
+        if (preparingLayouts == null)
+            preparingLayouts = StartCoroutine(board.PrepareLateLayouts().GetEnumerator());
+        yield return preparingLayouts;
+        preparingLayouts = null;
+        changingPage = false;
+        if (turnPage)
+            NextPuzzle();
         else
             GeneratePuzzle();
     }
@@ -131,6 +169,7 @@ public class ShiftPuzzleGame : MonoBehaviour
             return;
 
         StopAllCoroutines();
+        preparingLayouts = null;
         if (gameAudio != null)
             gameAudio.StopAll();
         if (testPageTransition != null)
@@ -140,6 +179,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         score = 0;
         completedRoutes = 0;
         collectedStars = 0;
+        UndoCharges = StartingUndos;
         sheet = 0;
 
         SaveStats();
@@ -178,7 +218,10 @@ public class ShiftPuzzleGame : MonoBehaviour
         if (path != null)
             yield return RunHero(path);
         else
+        {
+            Defeated = MovesLeft == 0;
             running = false;
+        }
     }
 
     public void SelectCell(Vector2 screenPosition)
@@ -238,8 +281,11 @@ public class ShiftPuzzleGame : MonoBehaviour
     {
         running = false;
         completed = false;
+        Defeated = false;
 
         board.Generate(sheet);
+        if (sheet == 19 && columns == 6 && rows == 6 && !board.LateLayoutsReady)
+            preparingLayouts = StartCoroutine(board.PrepareLateLayouts().GetEnumerator());
         hintRenderer.ClearInk();
 
         Place(hero, board.PlayerCell);
@@ -338,6 +384,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         {
             reward += 60;
             collectedStars++;
+            UndoCharges++;
         }
 
         score += reward;
@@ -392,6 +439,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         PlayerPrefs.DeleteKey(ScoreKey);
         PlayerPrefs.DeleteKey(RoutesKey);
         PlayerPrefs.DeleteKey(StarsKey);
+        PlayerPrefs.DeleteKey(UndoKey);
         PlayerPrefs.Save();
     }
 
@@ -401,6 +449,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         PlayerPrefs.SetInt(BestScoreKey, bestScore);
         PlayerPrefs.SetInt(RoutesKey, completedRoutes);
         PlayerPrefs.SetInt(StarsKey, collectedStars);
+        PlayerPrefs.SetInt(UndoKey, UndoCharges);
         PlayerPrefs.Save();
     }
 }

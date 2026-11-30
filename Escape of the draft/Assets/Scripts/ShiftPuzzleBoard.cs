@@ -29,6 +29,14 @@ public sealed class ShiftPuzzleBoard
         Moves = 0;
         history.Clear();
 
+        if (sheet >= 20 && Columns == 6 && Rows == 6)
+        {
+            // Normally prepared across frames while the player is on sheet 20.
+            foreach (var step in PrepareLateLayouts()) { }
+            GenerateLateLayout(sheet);
+            initialCells = Copy(cells);
+            return;
+        }
         // The HUD shows sheet + 1. Increase the minimum on displayed sheets 4, 8, 13 and 20.
         int minimum = MinimumMoves(sheet);
         // Both gameplay scenes use 6x6. Preserve the existing shuffle for custom Inspector sizes.
@@ -53,6 +61,90 @@ public sealed class ShiftPuzzleBoard
         if (sheet < 12) return 3;
         if (sheet < 19) return 4;
         return 5;
+    }
+
+    private struct LateLayout
+    {
+        public ulong tiles;
+        public int star;
+    }
+
+    private readonly List<List<LateLayout>> lateLayouts = new List<List<LateLayout>>();
+    public bool LateLayoutsReady { get; private set; }
+
+    public IEnumerable<object> PrepareLateLayouts()
+    {
+        if (LateLayoutsReady || Columns != 6 || Rows != 6)
+            yield break;
+
+        // Five tiles are exactly enough to span opposite edges one row apart.
+        // Every winning board therefore turns down once, in one of the six columns.
+        var model = new ShiftPuzzleBoard(6, 6) { PlayerCell = 12, DoorCell = 23 };
+        model.inkCells.Add(9);
+        model.inkCells.Add(26);
+        var search = new SolutionSearch(model);
+        var visited = new HashSet<ulong>();
+        var frontier = new List<LateLayout>();
+        for (int pivot = 0; pivot < 6; pivot++)
+        {
+            ulong tiles = 0;
+            for (int x = 1; x <= pivot; x++) tiles |= 1UL << model.Cell(x, 2);
+            for (int x = pivot; x < 5; x++) tiles |= 1UL << model.Cell(x, 3);
+            visited.Add(tiles);
+            frontier.Add(new LateLayout { tiles = tiles, star = model.Cell(2, pivot >= 2 ? 2 : 3) });
+        }
+
+        lateLayouts.Clear();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        ulong firstNeighbours = 0, secondNeighbours = 0;
+        foreach (int cell in model.Neighbours(9)) firstNeighbours |= 1UL << cell;
+        foreach (int cell in model.Neighbours(26)) secondNeighbours |= 1UL << cell;
+        while (frontier.Count > 0)
+        {
+            var eligible = new List<LateLayout>();
+            lateLayouts.Add(eligible);
+            var next = new List<LateLayout>();
+            foreach (LateLayout layout in frontier)
+            {
+                if ((layout.tiles & firstNeighbours) != 0 && (layout.tiles & secondNeighbours) != 0)
+                    eligible.Add(layout);
+                search.Expand(layout.tiles, layout.star, visited, next);
+                if (timer.ElapsedMilliseconds >= 3)
+                {
+                    yield return null;
+                    timer.Restart();
+                }
+            }
+            frontier = next;
+        }
+        while (lateLayouts[lateLayouts.Count - 1].Count == 0)
+            lateLayouts.RemoveAt(lateLayouts.Count - 1);
+        LateLayoutsReady = true;
+    }
+
+    private void GenerateLateLayout(int sheet)
+    {
+        int minimum = Mathf.Min(6 + (sheet - 20) / 5, lateLayouts.Count - 1);
+        Par = Random.Range(minimum, Mathf.Min(minimum + 1, lateLayouts.Count - 1) + 1);
+        List<LateLayout> choices = lateLayouts[Par];
+        LateLayout layout = choices[Random.Range(0, choices.Count)];
+        bool flipX = Random.value < 0.5f;
+        bool flipY = Random.value < 0.5f;
+        PlayerCell = MirrorCell(flipX ? 23 : 12, flipX, flipY);
+        DoorCell = MirrorCell(flipX ? 12 : 23, flipX, flipY);
+        StarCell = MirrorCell(layout.star, flipX, flipY);
+        inkCells.Clear();
+        inkCells.Add(MirrorCell(9, flipX, flipY));
+        inkCells.Add(MirrorCell(26, flipX, flipY));
+        cells = new bool[36];
+        for (int i = 0; i < cells.Length; i++)
+            cells[MirrorCell(i, flipX, flipY)] = (layout.tiles & (1UL << i)) != 0;
+    }
+
+    private int MirrorCell(int cell, bool flipX, bool flipY)
+    {
+        int x = Column(cell), y = Row(cell);
+        return Cell(flipX ? 5 - x : x, flipY ? 5 - y : y);
     }
 
     private bool TryGenerateLayout(int sheet, int minimum, bool standardBoard)
@@ -263,6 +355,16 @@ public sealed class ShiftPuzzleBoard
             return bits;
         }
 
+        public void Expand(ulong tiles, int star, HashSet<ulong> seen, List<LateLayout> next)
+        {
+            foreach (Rotation rotation in rotations)
+            {
+                ulong moved = rotation.Apply(tiles);
+                if (seen.Add(moved))
+                    next.Add(new LateLayout { tiles = moved, star = star });
+            }
+        }
+
         public void Shuffle(bool[] cells, int count)
         {
             ulong state = Pack(cells);
@@ -358,7 +460,7 @@ public sealed class ShiftPuzzleBoard
 
         cells = history[history.Count - 1];
         history.RemoveAt(history.Count - 1);
-        Moves++;
+        Moves--;
     }
 
     public void Reset()

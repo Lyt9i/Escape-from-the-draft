@@ -30,7 +30,7 @@ public class PauseMenu : MonoBehaviour
 
     public void OpenPause()
     {
-        if (!enabled || paused)
+        if (!enabled || paused || game.Defeated)
             return;
 
         paused = true;
