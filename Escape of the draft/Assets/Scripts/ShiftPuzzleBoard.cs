@@ -29,6 +29,34 @@ public sealed class ShiftPuzzleBoard
         Moves = 0;
         history.Clear();
 
+        // The HUD shows sheet + 1. Increase the minimum on displayed sheets 4, 8, 13 and 20.
+        int minimum = MinimumMoves(sheet);
+        // Both gameplay scenes use 6x6. Preserve the existing shuffle for custom Inspector sizes.
+        bool standardBoard = Columns == 6 && Rows == 6;
+        int layouts = standardBoard ? 6 : 1;
+        for (int i = 0; i < layouts; i++)
+        {
+            if (TryGenerateLayout(sheet, minimum, standardBoard))
+            {
+                initialCells = Copy(cells);
+                return;
+            }
+        }
+        UseReserveLayout(minimum);
+        initialCells = Copy(cells);
+    }
+
+    private static int MinimumMoves(int sheet)
+    {
+        if (sheet < 3) return 1;
+        if (sheet < 7) return 2;
+        if (sheet < 12) return 3;
+        if (sheet < 19) return 4;
+        return 5;
+    }
+
+    private bool TryGenerateLayout(int sheet, int minimum, bool standardBoard)
+    {
         int playerRow = Random.Range(1, Rows - 1);
         int doorRow;
 
@@ -77,7 +105,7 @@ public sealed class ShiftPuzzleBoard
             }
         }
 
-        bool[] cleanRoute = Copy(solvedCells);
+        bool[] cleanRoute = standardBoard ? null : Copy(solvedCells);
         for (int i = 0; i < 3; i++)
         {
             int randomCell;
@@ -91,34 +119,215 @@ public sealed class ShiftPuzzleBoard
             solvedCells[randomCell] = true;
         }
 
-        int scrambleCount = Mathf.Min(5, 2 + sheet / 3);
-
-        for (int attempt = 0; attempt < 100; attempt++)
+        var search = standardBoard ? new SolutionSearch(this) : null;
+        int attempts = standardBoard ? 12 : 100;
+        int scrambleCount = standardBoard ? minimum + 1 : Mathf.Min(5, 2 + sheet / 3);
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             cells = Copy(solvedCells);
-
-            for (int i = 0; i < scrambleCount; i++)
+            if (standardBoard)
+                search.Shuffle(cells, scrambleCount);
+            else
             {
-                bool shiftRow = Random.value > 0.5f;
-                int index = Random.Range(0, shiftRow ? Rows : Columns);
-                int direction = Random.value > 0.5f ? 1 : -1;
-
-                RotateLine(shiftRow, index, direction);
+                for (int i = 0; i < scrambleCount; i++)
+                {
+                    bool shiftRow = Random.value > 0.5f;
+                    int index = Random.Range(0, shiftRow ? Rows : Columns);
+                    int direction = Random.value > 0.5f ? 1 : -1;
+                    RotateLine(shiftRow, index, direction);
+                }
             }
 
             if (!HasPath() && inkCells.TrueForAll(HasRouteNeighbour))
             {
-                Par = scrambleCount;
-                initialCells = Copy(cells);
-                return;
+                // Reversing the shuffle is a known solution, so only shorter solutions need testing.
+                int moves = search == null ? scrambleCount : search.Shortest(cells, scrambleCount);
+                if (standardBoard && moves < minimum)
+                    continue;
+                Par = moves;
+                return true;
             }
         }
 
+        if (standardBoard)
+            return false;
         cells = cleanRoute;
         RotateLine(false, pivotColumn, doorRow > playerRow ? 1 : -1);
         Debug.Assert(!HasPath());
         Par = 1;
-        initialCells = Copy(cells);
+        return true;
+    }
+
+    private void UseReserveLayout(int minimum)
+    {
+        // Measured shortest solutions for each obstacle tier, used when the retry budget runs out.
+        int[] route;
+        if (inkCells.Count == 2)
+        {
+            PlayerCell = 24; DoorCell = 23; StarCell = 26; Par = 5;
+            inkCells[0] = 27; inkCells[1] = 28;
+            route = new[] { 12, 15, 25, 32, 33, 34, 35 };
+        }
+        else if (inkCells.Count == 1)
+        {
+            PlayerCell = 18; DoorCell = 11; StarCell = 16; Par = 4;
+            inkCells[0] = 15;
+            route = new[] { 2, 4, 10, 12, 16, 17, 20, 25, 26 };
+        }
+        else if (minimum == 3)
+        {
+            PlayerCell = 6; DoorCell = 5; StarCell = 3; Par = 3;
+            route = new[] { 1, 3, 9, 10, 20, 32, 34 };
+        }
+        else
+        {
+            PlayerCell = 12; DoorCell = 23; StarCell = 15; Par = 2;
+            route = new[] { 14, 15, 16, 21, 28 };
+        }
+        cells = new bool[Columns * Rows];
+        foreach (int cell in route)
+            cells[cell] = true;
+    }
+
+    // Search positions fit in 36 bits on the gameplay board. Each edge is one legal swipe.
+    private sealed class SolutionSearch
+    {
+        private readonly Rotation[] rotations = new Rotation[24];
+        private readonly ulong player;
+        private readonly ulong door;
+        private readonly ulong leftEdge;
+        private readonly HashSet<ulong> visited = new HashSet<ulong>();
+        private readonly Queue<ulong> queue = new Queue<ulong>();
+
+        private sealed class Rotation
+        {
+            public ulong fixedCells;
+            public ulong[] masks;
+            public int[] offsets;
+
+            public ulong Apply(ulong board)
+            {
+                ulong result = board & fixedCells;
+                for (int i = 0; i < masks.Length; i++)
+                {
+                    ulong bits = board & masks[i];
+                    int offset = offsets[i];
+                    result |= offset > 0 ? bits << offset : bits >> -offset;
+                }
+                return result;
+            }
+        }
+
+        public SolutionSearch(ShiftPuzzleBoard board)
+        {
+            player = 1UL << board.PlayerCell;
+            door = 1UL << board.DoorCell;
+            for (int row = 0; row < 6; row++)
+                leftEdge |= 1UL << board.Cell(0, row);
+
+            for (int i = 0; i < 12; i++)
+            {
+                List<int> line = board.MovableLine(i < 6, i % 6);
+                ulong lineMask = 0;
+                foreach (int cell in line)
+                    lineMask |= 1UL << cell;
+
+                for (int direction = -1; direction <= 1; direction += 2)
+                {
+                    var groups = new Dictionary<int, ulong>();
+                    for (int j = 0; j < line.Count; j++)
+                    {
+                        int offset = line[Modulo(j + direction, line.Count)] - line[j];
+                        groups.TryGetValue(offset, out ulong mask);
+                        groups[offset] = mask | (1UL << line[j]);
+                    }
+                    var rotation = new Rotation { fixedCells = ~lineMask,
+                        masks = new ulong[groups.Count], offsets = new int[groups.Count] };
+                    int group = 0;
+                    foreach (var pair in groups)
+                    {
+                        rotation.offsets[group] = pair.Key;
+                        rotation.masks[group++] = pair.Value;
+                    }
+                    rotations[2 * i + (direction + 1) / 2] = rotation;
+                }
+            }
+        }
+
+        private static ulong Pack(bool[] cells)
+        {
+            ulong bits = 0;
+            for (int i = 0; i < cells.Length; i++)
+                if (cells[i])
+                    bits |= 1UL << i;
+            return bits;
+        }
+
+        public void Shuffle(bool[] cells, int count)
+        {
+            ulong state = Pack(cells);
+            ulong previous = state;
+            for (int i = 0; i < count; i++)
+            {
+                int first = Random.Range(0, rotations.Length);
+                for (int j = 0; j < rotations.Length; j++)
+                {
+                    ulong next = rotations[(first + j) % rotations.Length].Apply(state);
+                    if (next == state || next == previous)
+                        continue;
+                    previous = state;
+                    state = next;
+                    break;
+                }
+            }
+            for (int i = 0; i < cells.Length; i++)
+                cells[i] = (state & (1UL << i)) != 0;
+        }
+
+        private bool Wins(ulong bits)
+        {
+            ulong passable = bits | door | player;
+            ulong reached = player;
+            while (true)
+            {
+                ulong neighbours = ((reached & ~leftEdge) >> 1) | ((reached << 1) & ~leftEdge)
+                    | (reached >> 6) | (reached << 6);
+                ulong next = reached | (neighbours & passable);
+                if ((next & door) != 0)
+                    return true;
+                if (next == reached)
+                    return false;
+                reached = next;
+            }
+        }
+
+        public int Shortest(bool[] cells, int knownSolution)
+        {
+            visited.Clear();
+            queue.Clear();
+            ulong start = Pack(cells);
+            visited.Add(start);
+            queue.Enqueue(start);
+            for (int depth = 1; depth < knownSolution; depth++)
+            {
+                int count = queue.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    ulong state = queue.Dequeue();
+                    foreach (Rotation rotation in rotations)
+                    {
+                        ulong next = rotation.Apply(state);
+                        if (next == state || !visited.Add(next))
+                            continue;
+                        if (Wins(next))
+                            return depth;
+                        if (depth + 1 < knownSolution)
+                            queue.Enqueue(next);
+                    }
+                }
+            }
+            return knownSolution;
+        }
     }
 
     public bool TryShift(bool shiftRow, int index, int direction, Dictionary<int, int> destinations = null)
@@ -258,7 +467,7 @@ public sealed class ShiftPuzzleBoard
         return cell / Columns;
     }
 
-    private void RotateLine(bool shiftRow, int index, int direction, Dictionary<int, int> destinations = null)
+    private List<int> MovableLine(bool shiftRow, int index)
     {
         var line = new List<int>();
         int length = shiftRow ? Columns : Rows;
@@ -271,6 +480,12 @@ public sealed class ShiftPuzzleBoard
                 line.Add(cell);
         }
 
+        return line;
+    }
+
+    private void RotateLine(bool shiftRow, int index, int direction, Dictionary<int, int> destinations = null)
+    {
+        List<int> line = MovableLine(shiftRow, index);
         bool[] values = new bool[line.Count];
 
         for (int i = 0; i < line.Count; i++)
