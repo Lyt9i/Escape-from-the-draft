@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public class ShiftPuzzleGame : MonoBehaviour
 {
@@ -12,6 +13,7 @@ public class ShiftPuzzleGame : MonoBehaviour
     [SerializeField] private Transform door;
     [SerializeField] private Transform star;
     [SerializeField] private RouteRenderer routeRenderer;
+    [SerializeField] private Sprite swipeArrow;
     [SerializeField] private BookPageTransitionTest testPageTransition;
     [SerializeField] private GameAudio gameAudio;
 
@@ -29,6 +31,8 @@ public class ShiftPuzzleGame : MonoBehaviour
     public int Score => score;
     public int BestScore => bestScore;
     public int CurrentSheet => sheet + 1;
+    public bool IsTutorial { get; private set; }
+    internal static bool HasSavedRun => PlayerPrefs.HasKey(RoutesKey) || PlayerPrefs.HasKey(BestScoreKey);
     public int CompletedRoutes => completedRoutes;
     public int CollectedStars => collectedStars;
     public int Moves => board == null ? 0 : board.Moves;
@@ -41,6 +45,7 @@ public class ShiftPuzzleGame : MonoBehaviour
     private const string UndoKey = "draft-shift-undos";
     private const int StartingUndos = 3;
     private const int ExtraMoves = 3;
+    private static bool tutorialRequested;
 
     private ShiftPuzzleBoard board;
     private Camera mainCamera;
@@ -49,7 +54,26 @@ public class ShiftPuzzleGame : MonoBehaviour
     private Coroutine intro;
     private Coroutine preparingLayouts;
     private static readonly float[] PointTiming = { .45f, .22f, .35f, .45f, .22f, .50f, .40f, .22f };
-    private static readonly float[] ScarfTiming = { .45f, .18f, .25f, .30f, .30f, .25f, .20f, .45f };
+    [SerializeField, Min(0.1f)] private float FarewellDuration = 0.55f;
+    private float farewell = -1f;
+    public float FarewellProgress => paused ? -1f : farewell;
+    public Vector3 HeroScreenCenter => mainCamera.WorldToScreenPoint(heroRenderer.bounds.center);
+    public float HeroScreenRadius => Vector2.Distance(HeroScreenCenter, mainCamera.WorldToScreenPoint(heroRenderer.bounds.max));
+
+    public string LessonHint
+    {
+        get
+        {
+            if (!CanAcceptInput || board.Moves != 0) return "";
+            switch (board.OpeningSheet)
+            {
+                case 1: return "Сдвинь строку вправо";
+                case 2: return "Сдвинь точку вниз";
+                case 4: return "Сдвинь строку с кляксой вправо";
+                default: return "";
+            }
+        }
+    }
 
     private int sheet;
     private int score;
@@ -71,6 +95,8 @@ public class ShiftPuzzleGame : MonoBehaviour
 
     private void Awake()
     {
+        IsTutorial = tutorialRequested;
+        tutorialRequested = false;
         mainCamera = Camera.main;
         if (!IsConfigured())
         {
@@ -81,14 +107,17 @@ public class ShiftPuzzleGame : MonoBehaviour
         heroRenderer = hero.GetComponent<SpriteRenderer>();
         board = new ShiftPuzzleBoard(columns, rows);
         hintRenderer = gameObject.AddComponent<ShiftHintRenderer>();
-        hintRenderer.Show(routeRenderer.GridBounds, columns, rows, columns / 2, rows / 2);
 
-        score = PlayerPrefs.GetInt(ScoreKey);
         bestScore = PlayerPrefs.GetInt(BestScoreKey);
-        completedRoutes = PlayerPrefs.GetInt(RoutesKey);
-        sheet = completedRoutes;
-        collectedStars = PlayerPrefs.GetInt(StarsKey);
-        UndoCharges = PlayerPrefs.GetInt(UndoKey, StartingUndos);
+        UndoCharges = StartingUndos;
+        if (!IsTutorial)
+        {
+            score = PlayerPrefs.GetInt(ScoreKey);
+            completedRoutes = PlayerPrefs.GetInt(RoutesKey);
+            sheet = completedRoutes;
+            collectedStars = PlayerPrefs.GetInt(StarsKey);
+            UndoCharges = PlayerPrefs.GetInt(UndoKey, StartingUndos);
+        }
 
         if (NeedsLateLayouts)
             StartCoroutine(PrepareLateSheets(false));
@@ -106,6 +135,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         Defeated = false;
         SaveStats();
         routeRenderer.Redraw(board);
+        hintRenderer.ShowLesson(board, routeRenderer, swipeArrow);
     }
 
     public void ResetPuzzle()
@@ -116,6 +146,7 @@ public class ShiftPuzzleGame : MonoBehaviour
         board.Reset();
         Defeated = false;
         routeRenderer.Redraw(board);
+        hintRenderer.ShowLesson(board, routeRenderer, swipeArrow);
     }
 
     public void NextPuzzle()
@@ -123,6 +154,12 @@ public class ShiftPuzzleGame : MonoBehaviour
         if (!completed || changingPage)
             return;
 
+        if (IsTutorial && completedRoutes >= ShiftPuzzleBoard.TutorialLength)
+        {
+            changingPage = true;
+            SceneManager.LoadScene("StartScene");
+            return;
+        }
         if (NeedsLateLayouts)
         {
             StartCoroutine(PrepareLateSheets(true));
@@ -205,6 +242,8 @@ public class ShiftPuzzleGame : MonoBehaviour
         if (!board.TryShift(shiftRow, lineIndex, direction, destinations))
             return;
 
+        if (board.OpeningSheet != 0)
+            hintRenderer.ClearSelection();
         if (gameAudio != null)
             gameAudio.PlayPaperMove();
         running = true;
@@ -226,7 +265,7 @@ public class ShiftPuzzleGame : MonoBehaviour
 
     public void SelectCell(Vector2 screenPosition)
     {
-        if (CanAcceptInput && TryGetCell(screenPosition, out int column, out int row))
+        if (CanAcceptInput && LessonHint.Length == 0 && TryGetCell(screenPosition, out int column, out int row))
             hintRenderer.Show(routeRenderer.GridBounds, columns, rows, column, row);
     }
 
@@ -282,11 +321,13 @@ public class ShiftPuzzleGame : MonoBehaviour
         running = false;
         completed = false;
         Defeated = false;
+        farewell = -1f;
 
-        board.Generate(sheet);
+        board.Generate(sheet, IsTutorial);
         if (sheet == 19 && columns == 6 && rows == 6 && !board.LateLayoutsReady)
             preparingLayouts = StartCoroutine(board.PrepareLateLayouts().GetEnumerator());
         hintRenderer.ClearInk();
+        hintRenderer.ShowLesson(board, routeRenderer, swipeArrow);
 
         Place(hero, board.PlayerCell);
         Place(door, board.DoorCell);
@@ -324,8 +365,10 @@ public class ShiftPuzzleGame : MonoBehaviour
         running = true;
         bool gotStar = false;
         if (intro != null)
-            yield return intro;
-        yield return PlayGesture(scarfFrames, ScarfTiming);
+        {
+            StopCoroutine(intro);
+            intro = null;
+        }
 
         if (gameAudio != null)
             gameAudio.StartSteps();
@@ -368,12 +411,20 @@ public class ShiftPuzzleGame : MonoBehaviour
             }
         }
 
-        heroRenderer.sprite = pointFrames[0];
         if (gameAudio != null)
         {
             gameAudio.StopSteps();
             gameAudio.PlayDoor();
         }
+
+        for (float elapsed = 0f; elapsed < FarewellDuration; elapsed += Time.deltaTime)
+        {
+            farewell = elapsed / FarewellDuration;
+            heroRenderer.sprite = scarfFrames[Mathf.Min((int)(farewell * scarfFrames.Length), scarfFrames.Length - 1)];
+            yield return null;
+        }
+        farewell = 1f;
+        heroRenderer.sprite = scarfFrames[scarfFrames.Length - 1];
 
         int reward = Mathf.Max(
             20,
@@ -389,7 +440,8 @@ public class ShiftPuzzleGame : MonoBehaviour
 
         score += reward;
         completedRoutes++;
-        bestScore = Mathf.Max(bestScore, score);
+        if (!IsTutorial)
+            bestScore = Mathf.Max(bestScore, score);
 
         sheet++;
         completed = true;
@@ -414,7 +466,7 @@ public class ShiftPuzzleGame : MonoBehaviour
             hero != null &&
             hero.GetComponent<SpriteRenderer>() != null &&
             HasFrames(pointFrames, PointTiming.Length) &&
-            HasFrames(scarfFrames, ScarfTiming.Length) &&
+            HasFrames(scarfFrames, 8) &&
             HasFrames(walkFrames, 8) &&
             door != null &&
             star != null &&
@@ -434,6 +486,12 @@ public class ShiftPuzzleGame : MonoBehaviour
         return frames != null && frames.Length == count && System.Array.TrueForAll(frames, frame => frame != null);
     }
 
+    internal static void LaunchTutorial()
+    {
+        tutorialRequested = true;
+        SceneManager.LoadScene("GameScene");
+    }
+
     internal static void ClearSavedRun()
     {
         PlayerPrefs.DeleteKey(ScoreKey);
@@ -445,6 +503,8 @@ public class ShiftPuzzleGame : MonoBehaviour
 
     private void SaveStats()
     {
+        if (IsTutorial)
+            return;
         PlayerPrefs.SetInt(ScoreKey, score);
         PlayerPrefs.SetInt(BestScoreKey, bestScore);
         PlayerPrefs.SetInt(RoutesKey, completedRoutes);

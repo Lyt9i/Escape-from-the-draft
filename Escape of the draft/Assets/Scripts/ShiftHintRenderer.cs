@@ -9,6 +9,7 @@ public class ShiftHintRenderer : MonoBehaviour
     private Transform inkMarks;
     private Texture2D inkTexture;
     private Sprite inkSprite;
+    private SpriteRenderer swipeArrow;
 
     private void Awake()
     {
@@ -19,12 +20,51 @@ public class ShiftHintRenderer : MonoBehaviour
 
     public void Show(Bounds bounds, int columns, int rows, int column, int row)
     {
+        rowHighlight.gameObject.SetActive(true);
+        columnHighlight.gameObject.SetActive(true);
         float width = bounds.size.x / columns;
         float height = bounds.size.y / rows;
         rowHighlight.position = new Vector3(bounds.center.x, bounds.min.y + (row + 0.5f) * height, bounds.center.z);
         rowHighlight.localScale = new Vector3(bounds.size.x, height, 1f);
         columnHighlight.position = new Vector3(bounds.min.x + (column + 0.5f) * width, bounds.center.y, bounds.center.z);
         columnHighlight.localScale = new Vector3(width, bounds.size.y, 1f);
+    }
+
+    public void ShowLesson(ShiftPuzzleBoard board, RouteRenderer route, Sprite arrowSprite)
+    {
+        ClearSelection();
+        if (board.Moves != 0 || (board.OpeningSheet != 1 && board.OpeningSheet != 2 && board.OpeningSheet != 4))
+            return;
+
+        bool down = board.OpeningSheet == 2;
+        int cell = down ? 31 : 19;
+        Bounds bounds = route.GridBounds;
+        Show(bounds, board.Columns, board.Rows, board.Column(cell), board.Row(cell));
+        rowHighlight.gameObject.SetActive(!down);
+        columnHighlight.gameObject.SetActive(down);
+        if (swipeArrow == null)
+        {
+            swipeArrow = new GameObject("Swipe Arrow").AddComponent<SpriteRenderer>();
+            swipeArrow.transform.SetParent(transform, false);
+            swipeArrow.sortingOrder = 8;
+        }
+        swipeArrow.sprite = arrowSprite;
+        if (arrowSprite == null)
+            return;
+        float size = Mathf.Min(bounds.size.x / board.Columns, bounds.size.y / board.Rows);
+        Vector3 offset = down ? new Vector3(.28f, -.35f) : new Vector3(.35f, -.30f);
+        swipeArrow.transform.position = route.CellToWorld(board, cell) + offset * size;
+        swipeArrow.transform.rotation = Quaternion.Euler(0, 0, down ? -90 : 0);
+        swipeArrow.transform.localScale = Vector3.one * (size / arrowSprite.bounds.size.x);
+        swipeArrow.gameObject.SetActive(true);
+    }
+
+    public void ClearSelection()
+    {
+        rowHighlight.gameObject.SetActive(false);
+        columnHighlight.gameObject.SetActive(false);
+        if (swipeArrow != null)
+            swipeArrow.gameObject.SetActive(false);
     }
 
     private Transform CreateHighlight(string name)

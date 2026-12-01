@@ -3,6 +3,7 @@ using UnityEngine;
 
 public sealed class ShiftPuzzleBoard
 {
+    public const int TutorialLength = 5;
     private readonly List<bool[]> history = new List<bool[]>();
     private readonly List<int> inkCells = new List<int>();
     public IReadOnlyList<int> InkCells => inkCells;
@@ -14,6 +15,7 @@ public sealed class ShiftPuzzleBoard
     public int StarCell { get; private set; }
     public int Moves { get; private set; }
     public int Par { get; private set; }
+    public int OpeningSheet { get; private set; }
 
     private bool[] cells;
     private bool[] initialCells;
@@ -24,11 +26,18 @@ public sealed class ShiftPuzzleBoard
         Rows = rows;
     }
 
-    public void Generate(int sheet)
+    public void Generate(int sheet, bool tutorial = false)
     {
         Moves = 0;
         history.Clear();
 
+        OpeningSheet = tutorial && Columns == 6 && Rows == 6 && sheet >= 0 && sheet < TutorialLength ? sheet + 1 : 0;
+        if (OpeningSheet != 0)
+        {
+            GenerateOpening();
+            initialCells = Copy(cells);
+            return;
+        }
         if (sheet >= 20 && Columns == 6 && Rows == 6)
         {
             // Normally prepared across frames while the player is on sheet 20.
@@ -37,7 +46,6 @@ public sealed class ShiftPuzzleBoard
             initialCells = Copy(cells);
             return;
         }
-        // The HUD shows sheet + 1. Increase the minimum on displayed sheets 4, 8, 13 and 20.
         int minimum = MinimumMoves(sheet);
         // Both gameplay scenes use 6x6. Preserve the existing shuffle for custom Inspector sizes.
         bool standardBoard = Columns == 6 && Rows == 6;
@@ -54,10 +62,38 @@ public sealed class ShiftPuzzleBoard
         initialCells = Copy(cells);
     }
 
+    private void GenerateOpening()
+    {
+        // Cell numbers run left to right from the bottom row. The first five pages
+        // introduce the swipe, a detached corner, planning, then a fixed ink blot.
+        switch (OpeningSheet)
+        {
+            case 1: SetOpeningLayout(12, 23, 15, 1, -1, 13, 14, 15, 20, 21); break;
+            case 2: SetOpeningLayout(12, 29, 14, 2, -1, 1, 14, 19, 20, 26, 27, 31); break;
+            case 3: SetOpeningLayout(12, 23, 15, 3, -1, 2, 8, 13, 15, 21); break;
+            case 4: SetOpeningLayout(12, 23, 15, 3, 20, 7, 14, 17, 19, 21); break;
+            case 5: SetOpeningLayout(18, 17, 21, 3, 14, 7, 13, 15, 20, 23); break;
+        }
+    }
+
+    private void SetOpeningLayout(int player, int door, int star, int par, int ink, params int[] route)
+    {
+        PlayerCell = player;
+        DoorCell = door;
+        StarCell = star;
+        Par = par;
+        inkCells.Clear();
+        if (ink >= 0)
+            inkCells.Add(ink);
+        cells = new bool[Columns * Rows];
+        foreach (int cell in route)
+            cells[cell] = true;
+    }
+
     private static int MinimumMoves(int sheet)
     {
-        if (sheet < 3) return 1;
-        if (sheet < 7) return 2;
+        if (sheet == 0) return 1;
+        if (sheet == 1) return 2;
         if (sheet < 12) return 3;
         if (sheet < 19) return 4;
         return 5;
@@ -177,7 +213,7 @@ public sealed class ShiftPuzzleBoard
             solvedCells[Cell(column, doorRow)] = true;
 
         inkCells.Clear();
-        if (sheet >= 10)
+        if (sheet >= (standardBoard ? 3 : 10))
         {
             var candidates = new List<int>();
             for (int column = 1; column < Columns - 1; column++)
@@ -434,6 +470,8 @@ public sealed class ShiftPuzzleBoard
 
     public bool TryShift(bool shiftRow, int index, int direction, Dictionary<int, int> destinations = null)
     {
+        if (OpeningSheet == 1 && (!shiftRow || index != Row(DoorCell) || direction != 1))
+            return false;
         if (direction != -1 && direction != 1)
             return false;
 
